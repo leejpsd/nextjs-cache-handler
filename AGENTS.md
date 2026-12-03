@@ -15,8 +15,9 @@ https://raw.githubusercontent.com/leejpsd/nextjs-cache-handler/main/setup-instru
    stale serve + background re-render, cross-instance convergence in ~1-2s.
    Brief stale content is BY DESIGN — not a bug. `updateTag(tag)` is HARD =
    delete + blocking regeneration. Requires version >= 0.3.3.
-2. `cacheMaxMemorySize: 0` in next.config is mandatory for multi-instance
-   correctness. Do not remove it.
+2. `cacheMaxMemorySize: 0` in next.config is optional, not a correctness
+   requirement: with a custom `cacheHandler` Next keeps no ISR memory cache
+   of its own. Keep it if present; do not call it mandatory.
 3. `DEPLOYMENT_VERSION` env must exist at RUNTIME (Docker runner stage).
    Missing → cross-deploy cache bleed / static chunk 404s.
 4. Redis Cluster needs `hashTag: true`; TLS via `rediss://` URLs.

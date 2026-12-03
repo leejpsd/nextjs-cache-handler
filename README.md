@@ -175,7 +175,7 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   deploymentId: process.env.DEPLOYMENT_VERSION,
   generateBuildId: async () => process.env.DEPLOYMENT_VERSION ?? "dev-build",
-  cacheMaxMemorySize: 0, // delegate everything to the Redis handler
+  cacheMaxMemorySize: 0, // optional — no effect on the ISR path; see Production checklist
   cacheHandler: enabled ? require.resolve("./cache-incremental.cjs") : undefined,
   cacheHandlers: enabled ? { default: require.resolve("./cache-components.cjs") } : {},
 };
@@ -249,8 +249,11 @@ Full reference: [`docs/api.md`](./docs/api.md).
       prefixed with this so old prerender HTML can't bleed across deploys.
       For Docker, set `ENV DEPLOYMENT_VERSION=...` in your **runner** stage,
       not just the builder. (See [`docs/build-phase.md`](./docs/build-phase.md).)
-- [ ] **`cacheMaxMemorySize: 0`** — turn off Next's local LRU so multi-instance
-      reads always hit Redis (or the explicit memory fallback).
+- [ ] **`cacheMaxMemorySize: 0`** — optional. With a custom `cacheHandler`,
+      Next keeps no in-memory ISR cache of its own: the value is passed to the
+      handler's constructor, and this handler ignores it. It only sizes Next's
+      built-in `'use cache'` store, which `cacheHandlers.default` replaces.
+      Next's self-hosting docs still suggest `0`; keeping it is harmless.
 - [ ] **`outputFileTracingRoot` pinned** — required for `output: "standalone"`
       to avoid static-chunk-404 issues during a deploy.
 - [ ] **`abortTimeoutMs: 1500`** (default) — protects against a stuck Redis
