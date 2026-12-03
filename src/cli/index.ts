@@ -179,7 +179,7 @@ export async function init(ctx: Ctx): Promise<number> {
           `cacheComponents: true,`,
         ]
       : []),
-    `cacheMaxMemorySize: 0, // required for multi-instance correctness`,
+    `cacheMaxMemorySize: 0, // optional: no effect on the ISR path with this handler`,
   ];
   if (!cfg) {
     log(`${WARN} no next.config found — create one with:`);

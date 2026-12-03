@@ -106,7 +106,7 @@ blanket approval for this project's files:
 cacheHandler: require.resolve("./cache-incremental.cjs"),
 cacheHandlers: { default: require.resolve("./cache-components.cjs") }, // Next 16 only
 cacheComponents: true,   // Next 16 only — see the warning below before enabling
-cacheMaxMemorySize: 0,   // required for multi-instance correctness
+cacheMaxMemorySize: 0,   // optional: no effect on the ISR path; sizes Next's built-in 'use cache' store only
 ```
 
 **`cacheComponents: true` decision rule**: enabling it is a MODE SWITCH, not

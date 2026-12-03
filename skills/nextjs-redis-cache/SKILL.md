@@ -58,7 +58,7 @@ const nextConfig = {
   cacheComponents: true,                                   // Next 16 only
   cacheHandler: require.resolve("./cache-incremental.cjs"),
   cacheHandlers: { default: require.resolve("./cache-components.cjs") }, // Next 16 only
-  cacheMaxMemorySize: 0,  // REQUIRED: disable Next's local LRU so multi-instance reads hit Redis
+  cacheMaxMemorySize: 0,  // optional: Next keeps no ISR memory cache with a custom cacheHandler; this only sizes the built-in 'use cache' store
 };
 ```
 
@@ -144,7 +144,7 @@ ElastiCache reboot drill: 2550 requests, zero 5xx).
 ## 6. Production checklist
 
 - [ ] `DEPLOYMENT_VERSION` injected at runtime (runner stage in Docker)
-- [ ] `cacheMaxMemorySize: 0` in next.config
+- [ ] `cacheMaxMemorySize: 0` in next.config (optional; see §2)
 - [ ] `output: "standalone"` + pinned `outputFileTracingRoot`
 - [ ] Cluster → `hashTag: true`; managed Redis TLS → `rediss://`
 - [ ] Redis `maxmemory-policy`: `allkeys-lru` (bounded) or `noeviction`
@@ -159,7 +159,7 @@ ElastiCache reboot drill: 2550 requests, zero 5xx).
 | Page content never updates after `revalidateTag(tag, "max")` | version < 0.3.3 | Upgrade |
 | Static chunk 404s right after a deploy | `DEPLOYMENT_VERSION` missing in runner stage → old HTML served from shared Redis | Set it; entries are namespaced per deploy |
 | `CROSSSLOT` errors | Redis Cluster without `hashTag: true` | Set the flag |
-| Cache misses on every request across instances | `cacheMaxMemorySize` not 0, or different `keyPrefix`/namespace per instance | Align config; verify with `redis-cli KEYS 'next-*'` |
+| Cache misses on every request across instances | Different `keyPrefix`/namespace per instance (e.g. `DEPLOYMENT_VERSION` set on only some instances) | Align config; verify with `redis-cli KEYS 'next-*'` |
 | Works locally, memory-only in prod | Redis URL/security group wrong; check logs for `redis.connect.failed` | Connectivity; the app stays up on fallback by design |
 
 Key layout for redis-cli debugging:
