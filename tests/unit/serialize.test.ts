@@ -16,6 +16,25 @@ import {
   serializeCacheRecord,
 } from "../../src/incremental/serialize.js";
 
+function streamOf(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const c of chunks) controller.enqueue(c);
+      controller.close();
+    },
+  });
+}
+
+async function collect(stream: ReadableStream<Uint8Array>): Promise<Uint8Array[]> {
+  const out: Uint8Array[] = [];
+  const reader = stream.getReader();
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) return out;
+    out.push(value);
+  }
+}
+
 describe("cache-components/serialize", () => {
   it("encodes and decodes a stream round-trip", async () => {
     const original = Buffer.from("hello world");
@@ -239,4 +258,98 @@ describe("cache-components stored entry formats", () => {
       expect(readAs112(legacy)?.equals(body)).toBe(true);
     }
   );
+});
+
+describe("cache-components/serialize — readStreamFully", () => {
+  it("concatenates multiple chunks in order, including views into larger buffers", async () => {
+    const backing = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    const chunks = [
+      new Uint8Array([97, 98]),
+      backing.subarray(3, 6), // a view with a non-zero byteOffset
+      Buffer.from("cd"),
+      new Uint8Array(0),
+      new Uint8Array([101]),
+    ];
+    const buf = await readStreamFully(streamOf(chunks));
+    expect(Buffer.isBuffer(buf)).toBe(true);
+    expect([...buf]).toEqual([97, 98, 3, 4, 5, 99, 100, 101]);
+  });
+
+  it("returns an empty Buffer for an empty stream", async () => {
+    const buf = await readStreamFully(streamOf([]));
+    expect(Buffer.isBuffer(buf)).toBe(true);
+    expect(buf.length).toBe(0);
+  });
+
+  it("result does not alias the input chunks", async () => {
+    const chunk = new Uint8Array([1, 2, 3]);
+    const buf = await readStreamFully(streamOf([chunk]));
+    chunk[0] = 99;
+    expect([...buf]).toEqual([1, 2, 3]);
+  });
+
+  it("rejects when the stream errors after a chunk was read", async () => {
+    let pulls = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulls++ === 0) controller.enqueue(new Uint8Array([1]));
+        else controller.error(new Error("boom"));
+      },
+    });
+    await expect(readStreamFully(stream)).rejects.toThrow("boom");
+    expect(pulls).toBe(2);
+    expect(stream.locked).toBe(false);
+  });
+});
+
+describe("cache-components/serialize — bufferToStream", () => {
+  // Buffer.alloc never uses Node's shared pool, so these fixtures don't depend on pool sizes.
+  it("emits one chunk that views a Buffer owning its whole allocation", async () => {
+    const owned = Buffer.alloc(64, 7);
+    expect(owned.byteOffset).toBe(0);
+    expect(owned.byteLength).toBe(owned.buffer.byteLength);
+    const chunks = await collect(bufferToStream(owned));
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]!.buffer).toBe(owned.buffer);
+    expect(chunks[0]!.byteLength).toBe(owned.byteLength);
+  });
+
+  it.each([
+    ["at offset zero, shorter than its allocation", 0, 32],
+    ["at a non-zero offset", 10, 20],
+  ])("copies a slice %s so the chunk never exposes the rest", async (_name, start, end) => {
+    const parent = Buffer.alloc(64, 1);
+    parent.write("payload", start);
+    const slice = parent.subarray(start, end);
+    const chunks = await collect(bufferToStream(slice));
+    expect(chunks).toHaveLength(1);
+    const chunk = chunks[0]!;
+    expect(chunk.buffer).not.toBe(parent.buffer);
+    expect(chunk.byteOffset).toBe(0);
+    expect(chunk.buffer.byteLength).toBe(end - start);
+    expect(Buffer.from(chunk).equals(slice)).toBe(true);
+  });
+
+  it("handles an empty Buffer", async () => {
+    const chunks = await collect(bufferToStream(Buffer.alloc(0)));
+    const total = chunks.reduce((n, c) => n + c.byteLength, 0);
+    expect(total).toBe(0);
+  });
+
+  it("round-trips binary payloads of several sizes through the stored envelope", async () => {
+    for (const size of [0, 1, 100, 4096, 64 * 1024, 1024 * 1024 + 3]) {
+      const original = Buffer.alloc(size);
+      for (let i = 0; i < size; i++) original[i] = (i * 31 + 7) & 0xff;
+      const stored = encodeEnvelope(await readStreamFully(streamOf([original])), {
+        tags: [],
+        stale: 0,
+        timestamp: 0,
+        expire: 0,
+        revalidate: 0,
+      });
+      const decoded = (await decodeStoredEntry(stored))!;
+      const back = await readStreamFully(bufferToStream(decoded.body));
+      expect(back.equals(original)).toBe(true);
+    }
+  });
 });
