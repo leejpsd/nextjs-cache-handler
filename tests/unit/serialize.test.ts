@@ -146,13 +146,31 @@ describe("cache-components stored entry formats", () => {
     expect(await encodeWireEnvelope(body, meta, plain, undefined)).toBe(plain);
   });
 
-  it("payloads under 1 KiB stay plain with compression on", async () => {
+  it("envelopes under 1 KiB stay plain with compression on", async () => {
     const small = Buffer.from("tiny");
     const smallPlain = encodeEnvelope(small, meta);
     expect(await encodeWireEnvelope(small, meta, smallPlain, "gzip")).toBe(
       smallPlain
     );
   });
+
+  // 1.1.2 checked the size of the plain envelope, not of the payload, so a
+  // payload under 1 KiB in an envelope over 1 KiB was compressed. Checking
+  // the payload would store such entries plain, larger than 1.1.2 did.
+  it.each(["gzip", "brotli"] as const)(
+    "%s: compresses a payload under 1 KiB whose envelope is over it",
+    async (algo) => {
+      const mid = body.subarray(0, 900);
+      const midPlain = encodeEnvelope(mid, meta);
+      expect(Buffer.byteLength(midPlain)).toBeGreaterThanOrEqual(1024);
+      const wire = await encodeWireEnvelope(mid, meta, midPlain, algo);
+      const marker = algo === "gzip" ? "__ncgz2__:" : "__ncbr2__:";
+      expect(wire.startsWith(marker)).toBe(true);
+      const legacy = await compressValue(midPlain, algo);
+      expect(wire.length).toBeLessThan(legacy.length);
+      expect((await decodeStoredEntry(wire))?.body.equals(mid)).toBe(true);
+    }
+  );
 
   it.each(["gzip", "brotli"] as const)(
     "%s: the marked envelope round-trips body and metadata",

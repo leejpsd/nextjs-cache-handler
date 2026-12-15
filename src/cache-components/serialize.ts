@@ -105,11 +105,14 @@ const GZIP_PAYLOAD_MARKER = "__ncgz2__:";
 const BROTLI_PAYLOAD_MARKER = "__ncbr2__:";
 
 /**
- * The string written to Redis. Without compression, or for payloads under
- * MIN_COMPRESS_BYTES, that is the plain envelope (`plain`, which the caller
- * already built for the memory fallback). Otherwise the payload bytes are
- * compressed before base64: gzip/brotli see the payload instead of its base64
- * text, and only the compressed bytes pay the base64 overhead.
+ * The string written to Redis. Without compression, or when the plain
+ * envelope (`plain`, which the caller already built for the memory fallback)
+ * is under MIN_COMPRESS_BYTES, that is `plain` itself. The size check is on
+ * the envelope, as in `compressValue`, so the same entries are compressed as
+ * in 1.1.2; a check on the payload would leave payloads of about 0.7–1 KiB
+ * uncompressed and larger than 1.1.2 stored them. Otherwise the payload bytes
+ * are compressed before base64: gzip/brotli see the payload instead of its
+ * base64 text, and only the compressed bytes pay the base64 overhead.
  */
 export async function encodeWireEnvelope(
   buf: Buffer,
@@ -117,7 +120,7 @@ export async function encodeWireEnvelope(
   plain: string,
   algo: CompressionAlgo | undefined
 ): Promise<string> {
-  if (!algo || buf.length < MIN_COMPRESS_BYTES) return plain;
+  if (!algo || Buffer.byteLength(plain) < MIN_COMPRESS_BYTES) return plain;
   const marker = algo === "gzip" ? GZIP_PAYLOAD_MARKER : BROTLI_PAYLOAD_MARKER;
   return marker + encodeEnvelope(await compressBytes(buf, algo), meta);
 }
