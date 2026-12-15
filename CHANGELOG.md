@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0
+
+### Minor Changes
+
+- [#42](https://github.com/leejpsd/nextjs-cache-handler/pull/42) [`f15dd0c`](https://github.com/leejpsd/nextjs-cache-handler/commit/f15dd0c8d925aa17d673a7b5a00da1ef575d4e36) Thanks [@leejpsd](https://github.com/leejpsd)! - `compression` in the `'use cache'` handler now compresses the RSC payload before it is base64-encoded, instead of compressing the JSON envelope that already holds the payload as base64 (#40). gzip and brotli no longer work on base64 text, which compresses worse than the bytes it encodes, and only the compressed bytes pay the ~33% base64 overhead. On RSC payloads from real builds (6–473 KiB), stored entries are 37–51% smaller with gzip and 39–46% smaller with brotli than in 1.1.2, `set()` is 7–31% faster and `get()` 9–51% faster at p50 against a local Redis (`scripts/bench-compression-format.mjs`). The client contract is unchanged and entries written by earlier releases are still read. The new entries start with a new marker (`__ncgz2__:` / `__ncbr2__:`), so an instance on 1.1.2 or earlier reads them as misses instead of serving compressed bytes; that only matters when two versions share a build namespace. The ISR handler is unchanged. Prompted by @royvou's binary-format proposal and PoC in #40.
+
 ## 1.1.2
 
 ### Patch Changes
