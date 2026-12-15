@@ -390,8 +390,15 @@ module.exports = createCacheComponentsHandler({
 ```
 
 Reported in [#31](https://github.com/leejpsd/nextjs-cache-handler/issues/31).
-The default stays `"scan"` for now; it may become `"on-demand"` in a later
-minor once it has run in more deployments.
+In one production deployment (about 20k keys, a three-node Redis Sentinel on
+AKS, `@redis/client` 6.4 through a custom client factory), switching to
+`"on-demand"` took SCAN calls to zero and Redis commands from about 5,000 to
+150 per second under similar load
+([report](https://github.com/leejpsd/nextjs-cache-handler/issues/31#issuecomment-7704594277)).
+Gzip compression was enabled in the same release, so the other numbers in that
+report, such as page load time, reflect both changes. The default stays
+`"scan"` for now; it may become `"on-demand"` in a later minor once it has run
+in more deployments.
 
 ## OpenTelemetry instrumentation (v0.2)
 
