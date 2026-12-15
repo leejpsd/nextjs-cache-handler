@@ -15,7 +15,6 @@
  */
 
 import { CacheTimeoutError, withAbortSignal } from "../shared/abort.js";
-import { compressValue, decompressValue } from "../shared/compress.js";
 import { ConnectionManager } from "../shared/client/index.js";
 import { defaultLogger } from "../shared/logger.js";
 import { execLuaScript } from "../shared/lua/index.js";
@@ -33,9 +32,11 @@ import type {
 
 import {
   bufferToStream,
-  decodeEnvelope,
+  decodeStoredEntry,
   encodeEnvelope,
+  encodeWireEnvelope,
   readStreamFully,
+  type DecodedEntry,
 } from "./serialize.js";
 import { partitionEntry, shouldServeStale } from "./swr.js";
 
@@ -400,7 +401,6 @@ async function getImpl(
   const eKey = entryKey(state, cacheKey);
 
   // Try Redis first when allowed.
-  let envelope: ReturnType<typeof decodeEnvelope> = null;
   let raw: string | null = null;
 
   if (useRedis) {
@@ -436,18 +436,17 @@ async function getImpl(
     return undefined;
   }
 
+  let decoded: DecodedEntry | null;
   try {
-    raw = await decompressValue(raw);
+    decoded = await decodeStoredEntry(raw);
   } catch {
+    decoded = null; // corrupt compressed data
+  }
+  if (!decoded) {
     state.emit({ type: "cache.miss", meta: { reason: "decode-error" } });
     return undefined;
   }
-
-  envelope = decodeEnvelope(raw as string);
-  if (!envelope) {
-    state.emit({ type: "cache.miss", meta: { reason: "decode-error" } });
-    return undefined;
-  }
+  const envelope = decoded.meta;
 
   // 3-axis SWR partition.
   const partition = partitionEntry(envelope, Date.now());
@@ -565,7 +564,7 @@ async function getImpl(
   // where expire − revalidate is small (blocking discard instead of SWR) and
   // made the implicit-tags comparison in shouldDiscardCacheEntry see a lie.
   return {
-    value: bufferToStream(Buffer.from(envelope.value, "base64")),
+    value: bufferToStream(decoded.body),
     tags: envelope.tags,
     stale: envelope.stale,
     timestamp: envelope.timestamp,
@@ -617,13 +616,14 @@ async function setImpl(
 
   const eKey = entryKey(state, cacheKey);
   const ttl = resolveTtlSeconds(entry);
-  const payload = encodeEnvelope(buf, {
+  const meta = {
     tags: entry.tags,
     stale: entry.stale,
     timestamp: entry.timestamp,
     expire: entry.expire,
     revalidate: entry.revalidate,
-  });
+  };
+  const payload = encodeEnvelope(buf, meta);
 
   const useRedis = gateRedis(state);
 
@@ -654,7 +654,9 @@ async function setImpl(
         }
         // Compress only the Redis-bound copy — the memory fallback keeps the
         // plain payload (local reads shouldn't pay decompress CPU).
-        const wirePayload = await compressValue(
+        const wirePayload = await encodeWireEnvelope(
+          buf,
+          meta,
           payload,
           state.opts.rest.compression
         );

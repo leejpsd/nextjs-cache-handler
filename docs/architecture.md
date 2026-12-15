@@ -60,14 +60,14 @@ get(cacheKey, softTags)
 ├── withAbortSignal(1.5s) → client.get(entryKey)
 │     │  Redis miss / timeout? → memory fallback
 │     ▼
-├── decodeEnvelope(raw) — JSON parse + base64
+├── decodeStoredEntry(raw) — marker check, JSON parse, base64, decompress
 ├── partitionEntry(entry) — 3-axis SWR (fresh / stale / expired)
 │     │  expired or staleWhileRevalidate=false → MISS, evict, return undefined
 │     ▼
 ├── soft-tag freshness check — localTagTimestamps vs entry.timestamp
 │     │  any soft tag invalidated after entry? → MISS
 │     ▼
-├── bufferToStream(base64) → ReadableStream
+├── bufferToStream(body) → ReadableStream
 └── return CacheEntry { value, tags, stale, timestamp, expire, revalidate }
 ```
 
@@ -79,16 +79,19 @@ set(cacheKey, pendingEntry: Promise<CacheEntry>)
 ├── readStreamFully(value) — Buffer materialization
 │     │  partial-write error? → discard, emit cache.set.failed
 │     ▼
-├── encodeEnvelope(buf, meta) — JSON + base64
+├── encodeEnvelope(buf, meta) — JSON + base64 (the memory fallback stores this)
 ├── shouldUseRedis() — gate
 │     │  build phase / no Redis? → memory fallback only
 │     ▼
-└── withAbortSignal(1.5s) → execLuaScript("setWithTags",
-                                           [entryKey, ...tagKeys],
-                                           [payload, ttl, ttl, tagCount])
-     │  EVALSHA → on NOSCRIPT → SCRIPT LOAD → EVALSHA again
-     ▼  (atomic SET + N×SADD + N×EXPIRE in one round trip)
-   done.
+└── withAbortSignal(1.5s)
+      ├── encodeWireEnvelope() — with `compression` on and an envelope ≥ 1 KiB,
+      │     compress the payload, then base64, marked __ncgz2__: / __ncbr2__:
+      └── execLuaScript("setWithTags",
+                        [entryKey, ...tagKeys],
+                        [wirePayload, ttl, ttl, tagCount])
+            │  EVALSHA → on NOSCRIPT → SCRIPT LOAD → EVALSHA again
+            ▼  (atomic SET + N×SADD + N×EXPIRE in one round trip)
+          done.
 ```
 
 ## Tag invalidation

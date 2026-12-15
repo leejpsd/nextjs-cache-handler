@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   bufferToStream,
+  encodeEnvelope,
   readStreamFully,
 } from "../../src/cache-components/serialize.js";
 import { createCacheComponentsHandler } from "../../src/cache-components/index.js";
+import { compressValue } from "../../src/shared/compress.js";
 import type {
   CacheComponentsEntry,
   MetricEvent,
@@ -406,7 +408,7 @@ describe("cacheHandlers — transparent compression", () => {
       k.includes("entry:")
     );
     const stored = client.kv.get(entryRedisKey!)!;
-    expect(stored.startsWith("__ncgz__:")).toBe(true);
+    expect(stored.startsWith("__ncgz2__:")).toBe(true);
     expect(stored.length).toBeLessThan(bigBody.length);
 
     const got = await handler.get("big", []);
@@ -445,6 +447,130 @@ describe("cacheHandlers — transparent compression", () => {
 
     const got = await gzipReader.get("old", []);
     expect(got).toBeDefined();
+  });
+
+  // Rows shaped like an RSC payload: text that varies from line to line, so
+  // base64 misaligns the repeats gzip would otherwise find.
+  const rscLike = Array.from(
+    { length: 120 },
+    (_, i) =>
+      `${i.toString(16)}:["$","li","post-${i * 7}",{"className":"card",` +
+      `"children":["$","a",null,{"href":"/blog/post-${(i * 7919) % 1000}",` +
+      `"children":"Post ${i}"}]}]\n`
+  ).join("");
+
+  function storedEntry(client: MockRedisClient): [string, string] {
+    const key = [...client.kv.keys()].find((k) => k.includes("entry:"))!;
+    return [key, client.kv.get(key)!];
+  }
+
+  it.each(["gzip", "brotli"] as const)(
+    "%s compresses the payload before base64, not the whole envelope",
+    async (algo) => {
+      const { client, handler } = setupCompressed(algo);
+      await handler.set(
+        "rsc",
+        Promise.resolve(
+          makeEntry({ value: bufferToStream(Buffer.from(rscLike)), tags: [] })
+        )
+      );
+      const [, stored] = storedEntry(client);
+      const marker = algo === "gzip" ? "__ncgz2__:" : "__ncbr2__:";
+      expect(stored.startsWith(marker)).toBe(true);
+
+      // The metadata stays readable without decompressing.
+      const { value: _value, ...meta } = JSON.parse(
+        stored.slice(marker.length)
+      ) as Record<string, unknown>;
+      expect(meta).toEqual({
+        tags: [],
+        stale: 60,
+        timestamp: T0,
+        expire: 3600,
+        revalidate: 60,
+      });
+
+      // What 1.1.2 wrote for the same entry: the whole envelope compressed.
+      const before = await compressValue(
+        encodeEnvelope(
+          Buffer.from(rscLike),
+          meta as Parameters<typeof encodeEnvelope>[1]
+        ),
+        algo
+      );
+      expect(stored.length).toBeLessThan(before.length * 0.8);
+
+      const got = await handler.get("rsc", []);
+      expect((await readStreamFully(got!.value)).toString("utf8")).toBe(
+        rscLike
+      );
+    }
+  );
+
+  it.each(["gzip", "brotli"] as const)(
+    "reads %s entries in the format written up to 1.1.2",
+    async (algo) => {
+      const { client, make } = setupCompressed();
+      await make().set(
+        "legacy",
+        Promise.resolve(
+          makeEntry({ value: bufferToStream(Buffer.from(rscLike)), tags: [] })
+        )
+      );
+      // The plain envelope plus compressValue() is exactly what 1.1.2 stored.
+      const [key, plain] = storedEntry(client);
+      client.kv.set(key, await compressValue(plain, algo));
+
+      for (const reader of [make(), make("gzip"), make("brotli")]) {
+        const got = await reader.get("legacy", []);
+        expect((await readStreamFully(got!.value)).toString("utf8")).toBe(
+          rscLike
+        );
+      }
+    }
+  );
+
+  it("non-UTF-8 payload bytes survive the round trip", async () => {
+    const { handler } = setupCompressed("brotli");
+    const bytes = Buffer.alloc(4096);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 131 + 7) & 0xff;
+    await handler.set(
+      "bin",
+      Promise.resolve(makeEntry({ value: bufferToStream(bytes), tags: [] }))
+    );
+    const got = await handler.get("bin", []);
+    expect((await readStreamFully(got!.value)).equals(bytes)).toBe(true);
+  });
+
+  it("a corrupt compressed entry is a decode-error miss, not a throw", async () => {
+    const events: MetricEvent[] = [];
+    const client = new MockRedisClient();
+    client.isOpen = true;
+    const handler = createCacheComponentsHandler({
+      client: () => client,
+      abortTimeoutMs: 100,
+      compression: "gzip",
+      onMetric: (e) => events.push(e),
+    });
+    await handler.set(
+      "broken",
+      Promise.resolve(
+        makeEntry({ value: bufferToStream(Buffer.from(rscLike)), tags: [] })
+      )
+    );
+    const [key, stored] = storedEntry(client);
+    const envelope = JSON.parse(stored.slice("__ncgz2__:".length)) as {
+      value: string;
+    };
+    envelope.value = Buffer.from("not gzip data").toString("base64");
+    client.kv.set(key, "__ncgz2__:" + JSON.stringify(envelope));
+
+    expect(await handler.get("broken", [])).toBeUndefined();
+    expect(
+      events.some(
+        (e) => e.type === "cache.miss" && e.meta?.reason === "decode-error"
+      )
+    ).toBe(true);
   });
 });
 
