@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  compressBytes,
   compressValue,
+  decompressBytes,
   decompressValue,
 } from "../../src/shared/compress.js";
 
@@ -46,6 +48,25 @@ describe("compressValue / decompressValue", () => {
   it("corrupt compressed data rejects (callers treat as miss)", async () => {
     await expect(
       decompressValue("__ncgz__:not-actually-gzip-data")
+    ).rejects.toThrow();
+  });
+});
+
+describe("compressBytes / decompressBytes", () => {
+  it.each(["gzip", "brotli"] as const)(
+    "%s round-trips arbitrary bytes",
+    async (algo) => {
+      const bytes = Buffer.from(
+        Array.from({ length: 5000 }, (_, i) => (i * 37 + 11) & 0xff)
+      );
+      const packed = await compressBytes(bytes, algo);
+      expect((await decompressBytes(packed, algo)).equals(bytes)).toBe(true);
+    }
+  );
+
+  it("corrupt input rejects", async () => {
+    await expect(
+      decompressBytes(Buffer.from("not gzip"), "gzip")
     ).rejects.toThrow();
   });
 });

@@ -63,6 +63,15 @@ function decompress(raw: string): string {
   return raw;
 }
 
+// 'use cache' entries compressed before base64: the marker is followed by a
+// plain JSON envelope whose `value` holds the compressed payload. The metadata
+// reads without decompressing, and values are never dumped anyway.
+const PAYLOAD_MARKERS = { "__ncgz2__:": "gzip", "__ncbr2__:": "brotli" } as const;
+
+function payloadMarker(raw: string): keyof typeof PAYLOAD_MARKERS | undefined {
+  return (Object.keys(PAYLOAD_MARKERS) as (keyof typeof PAYLOAD_MARKERS)[]).find((m) => raw.startsWith(m));
+}
+
 function text(s: unknown) {
   return {
     content: [
@@ -184,10 +193,13 @@ server.tool(
     }
     const [raw, ttl] = await Promise.all([c.get(key), c.ttl(key)]);
     if (raw === null) return text({ key, exists: false });
-    const compressed = raw.startsWith("__ncgz__:") ? "gzip" : raw.startsWith("__ncbr__:") ? "brotli" : "none";
+    const marker = payloadMarker(raw);
+    const compressed = marker
+      ? PAYLOAD_MARKERS[marker]
+      : raw.startsWith("__ncgz__:") ? "gzip" : raw.startsWith("__ncbr__:") ? "brotli" : "none";
     let parsed: Record<string, unknown> | null = null;
     try {
-      parsed = JSON.parse(decompress(raw)) as Record<string, unknown>;
+      parsed = JSON.parse(marker ? raw.slice(marker.length) : decompress(raw)) as Record<string, unknown>;
     } catch {
       /* non-JSON (tag marker etc.) */
     }
